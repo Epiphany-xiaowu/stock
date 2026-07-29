@@ -121,6 +121,12 @@
   <!-- 监控页 -->
   <div id="tab-mon">
     <div class="sortbar">
+      <span class="sort-lb">策略</span>
+      <button class="sortb on" data-strat="all" onclick="setStrat('all')">全部</button>
+      <button class="sortb" data-strat="big" onclick="setStrat('big')">大市值</button>
+      <button class="sortb" data-strat="small" onclick="setStrat('small')">小市值</button>
+    </div>
+    <div class="sortbar">
       <span class="sort-lb">排序</span>
       <button class="sortb on" data-sort="prio" onclick="setSort('prio')">卖出优先级</button>
       <button class="sortb" data-sort="pnl" onclick="setSort('pnl')">盈亏</button>
@@ -244,6 +250,7 @@ const PARAMS={'大市值':{SL:0.10,H:30},'小市值':{SL:0.06,H:25}};
 const CRIT=0.01;
 const INDEX={sh000001:'上证',sz399001:'深证',sz399006:'创业板'};
 let SORT=localStorage.getItem('sortmode')||'prio';   // 排序方式
+let STRAT_FILTER=localStorage.getItem('stratfilter')||'all';   // 策略筛选: all|big|small
 let LASTQ=null;                                       // 缓存最近一次行情,切排序免重拉
 
 // ============ 示例持仓(仅新设备首次打开的演示数据;你的真实数据在云同步/本地) ============
@@ -379,6 +386,8 @@ function renderMon(q){
   let html='';
   let totalDayPnl=0, hasDayPnl=false;   // 今日总盈亏(账户口径)
   for(const strat of ['大市值','小市值']){
+    if(STRAT_FILTER==='big'&&strat!=='大市值') continue;
+    if(STRAT_FILTER==='small'&&strat!=='小市值') continue;
     const grp=held.filter(t=>(t.strat||'小市值')===strat);
     if(grp.length===0) continue;
     const p=PARAMS[strat];
@@ -480,7 +489,12 @@ async function diagAsync(t,el,parts){
 
 function setSort(m){
   SORT=m; localStorage.setItem('sortmode',m);
-  document.querySelectorAll('.sortb').forEach(b=>b.classList.toggle('on',b.dataset.sort===m));
+  document.querySelectorAll('.sortb[data-sort]').forEach(b=>b.classList.toggle('on',b.dataset.sort===m));
+  if(LASTQ) renderMon(LASTQ);    // 有缓存直接重排,不重拉行情
+}
+function setStrat(m){
+  STRAT_FILTER=m; localStorage.setItem('stratfilter',m);
+  document.querySelectorAll('.sortb[data-strat]').forEach(b=>b.classList.toggle('on',b.dataset.strat===m));
   if(LASTQ) renderMon(LASTQ);    // 有缓存直接重排,不重拉行情
 }
 
@@ -1356,6 +1370,8 @@ function switchTab(t){
 renderMng();
 // 恢复排序按钮高亮
 document.querySelectorAll('.sortb[data-sort]').forEach(b=>b.classList.toggle('on',b.dataset.sort===SORT));
+// 恢复策略筛选按钮高亮
+document.querySelectorAll('.sortb[data-strat]').forEach(b=>b.classList.toggle('on',b.dataset.strat===STRAT_FILTER));
 // 恢复选股视角(隔日/盘中实时)高亮
 (function(){const pm=localStorage.getItem('pickmode')||'overnight';document.querySelectorAll('.sortb[data-pm]').forEach(b=>b.classList.toggle('on',b.dataset.pm===pm));})();
 // 恢复自动刷新设置
