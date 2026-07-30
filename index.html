@@ -482,7 +482,15 @@ function renderMon(q){
   for(const strat of ['打二板']){
     if(STRAT_FILTER==='big'||STRAT_FILTER==='small') continue;   // 筛到大/小市值时不显示打二板整体卡
     const o=overallOfStrat(strat,q);
-    if(o.closedN===0 && o.heldN===0) continue;   // 该策略没记录则不显示
+    // 空态:还没有打二板记录也显示一张引导卡(让用户确认功能在、知道去哪记)
+    if(o.closedN===0 && o.heldN===0){
+      ovCards.push(`<div class="card" style="border-color:var(--line);margin-bottom:6px;padding:9px 11px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <span><span class="badge erban">打二板</span> <span style="font-size:11px;color:var(--sub)">整体收益</span></span>
+          <b style="font-size:15px;color:var(--sub)">暂无记录</b></div>
+        <div style="font-size:11px;color:var(--sub);margin-top:5px">还没有打二板买入。去"交易记录"记一笔(策略选<b style="color:var(--erban)">打二板</b>),这里就会显示整体收益(已实现+当前持仓浮动)。</div></div>`);
+      continue;
+    }
     const overall=o.realized+o.floatPnl;
     const oCol=overall>=0?'var(--up)':'var(--down)';
     const rCol=o.realized>=0?'var(--up)':'var(--down)';
