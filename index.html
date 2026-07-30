@@ -6,12 +6,13 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="股票助手">
 <title>A股双策略助手</title>
-<!-- build: cloud-sync + high-warn v2 -->
+<!-- build: cloud-sync + high-warn v2 + erban-monitor v1 (打二板纯监控+整体收益) 2026-07-30 -->
 <style>
   :root{
     --bg:#0f1115; --card:#1a1d24; --card2:#22262f; --line:#2c313c;
     --txt:#e6e8ec; --sub:#9aa0ab; --up:#ff4d4f; --down:#26a65b;
     --big:#4a9eff; --small:#c084fc; --warn:#ffb020; --crit:#ff4d4f;
+    --erban:#22d3ee;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{margin:0;background:var(--bg);color:var(--txt);
@@ -32,6 +33,7 @@
   .badge{font-size:11px;padding:2px 8px;border-radius:20px;font-weight:600}
   .badge.big{background:rgba(74,158,255,.15);color:var(--big)}
   .badge.small{background:rgba(192,132,252,.15);color:var(--small)}
+  .badge.erban{background:rgba(34,211,238,.15);color:var(--erban)}
   .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
     padding:11px 12px;margin-bottom:8px}
   .row1{display:flex;justify-content:space-between;align-items:baseline}
@@ -70,6 +72,7 @@
     background:var(--card2);border:1px solid var(--line);font-size:13px}
   .seg input:checked+span{background:var(--big);border-color:var(--big);color:#fff;font-weight:600}
   .seg.s2 input:checked+span{background:var(--small);border-color:var(--small)}
+  .seg.s3 input:checked+span{background:var(--erban);border-color:var(--erban);color:#0f1115}
   .del{color:var(--crit);background:none;border:1px solid rgba(255,77,79,.4);
     padding:6px 12px;border-radius:8px;font-size:12px}
   .sellbtn{background:rgba(255,77,79,.15);color:#ff8f8f;border:1px solid rgba(255,77,79,.3);
@@ -101,7 +104,7 @@
 </div>
 <header>
   <h1>A股双策略助手 <span class="hint" id="stamp"></span></h1>
-  <div class="hint">大市值 止损-10%/持仓30天 · 小市值 止损-6%/持仓25天</div>
+  <div class="hint">大市值 -10%/30天 · 小市值 -6%/25天 · 打二板 纯监控(卖点自行决策)</div>
   <div class="env" id="env">大盘环境:点"刷新"获取</div>
   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
     <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub)">
@@ -125,6 +128,7 @@
       <button class="sortb on" data-strat="all" onclick="setStrat('all')">全部</button>
       <button class="sortb" data-strat="big" onclick="setStrat('big')">大市值</button>
       <button class="sortb" data-strat="small" onclick="setStrat('small')">小市值</button>
+      <button class="sortb" data-strat="erban" onclick="setStrat('erban')">打二板</button>
     </div>
     <div class="sortbar">
       <span class="sort-lb">排序</span>
@@ -189,8 +193,11 @@
     <input id="f-date" inputmode="numeric" placeholder="260706">
     <label>用哪套策略买入?</label>
     <div class="seg">
-      <label><input type="radio" name="strat" value="大市值" checked><span>大市值(10%/30天)</span></label>
-      <label><input type="radio" name="strat" value="小市值"><span>小市值(6%/25天)</span></label>
+      <label><input type="radio" name="strat" value="大市值" checked><span>大市值<br>10%/30天</span></label>
+      <label><input type="radio" name="strat" value="小市值"><span>小市值<br>6%/25天</span></label>
+    </div>
+    <div class="seg s3" style="margin-top:8px">
+      <label><input type="radio" name="strat" value="打二板"><span>打二板<br>纯监控·卖点自行决策</span></label>
     </div>
     <label>持仓状态</label>
     <div class="seg s2">
@@ -246,7 +253,8 @@ if(localStorage.getItem(LOCK_KEY)==='1'){
 // 锁定本设备(供需要时调用):localStorage.removeItem('stock_unlocked_v1')
 
 // ============ 策略参数(与电脑skill一致) ============
-const PARAMS={'大市值':{SL:0.10,H:30},'小市值':{SL:0.06,H:25}};
+// 打二板: 尾盘-5%止损 / 满4交易日到期(涨停顺延) / 盘中-8.5%逃命线 / 一字跌停顺延 / 跳空低开持有到尾盘
+const PARAMS={'大市值':{SL:0.10,H:30},'小市值':{SL:0.06,H:25},'打二板':{SL:0.05,H:4,HARD:0.085}};
 const CRIT=0.01;
 const INDEX={sh000001:'上证',sz399001:'深证',sz399006:'创业板'};
 let SORT=localStorage.getItem('sortmode')||'prio';   // 排序方式
@@ -330,7 +338,32 @@ function limitRatio(code,name){
 }
 
 // ============ 单票信号判定(复刻daily_check逻辑) ============
+// 打二板 = 纯监控(不发卖出指令)。用户凭盘感自己卖:赚钱卖涨停高点/亏钱等反弹,看不到反弹再割。
+// 网页只客观呈现决策所需信息:浮盈、持仓天数、是否涨停(抓高点)、是否跌停封死(想卖卖不掉的事实)、天数提醒。
+function judgeErban(t,q){
+  const cost=t.cost;
+  const px=q?q.price:null;
+  const pnl = px? px/cost-1 : null;         // 相对买入价的浮盈
+  const td = tradingDays(t.date);
+  const tags=[];
+  if(t.hold==='持有-不执行') return {pnl,td,cls:'noexec',txt:'持有(只看不发信号)'};
+  if(px===null) return {pnl:null,td,cls:'hold',txt:'实时价获取失败'};
+  const prev=q.prev||0, high=q.high||0;
+  const isUp   = prev>0 && (px/prev-1)>=0.098;             // 当日涨停(相对前收)
+  const isDn   = prev>0 && (px/prev-1)<=-0.098;            // 当日跌停
+  const oneWordDn = prev>0 && (high/prev-1)<=-0.098;       // 全天最高即跌停=一字封死,想卖卖不掉
+  // 客观状态标签(不含指令,只陈述事实,帮你决策)
+  if(isUp)   tags.push('🔴今日涨停(若要卖高点,机会在此)');
+  if(oneWordDn) tags.push('🚫一字跌停封死·今日想卖也卖不掉');
+  else if(isDn) tags.push('⚠️今日跌停');
+  if(td===5)  tags.push('📌持仓5天');
+  if(td===10) tags.push('📌持仓10天');
+  if(td===11) tags.push('📌持仓11天');
+  const txt = pnl!=null ? (pnl>=0?'持有(盈,自行择高点)':'持有(亏,自行等反弹/割)') : '持有';
+  return {pnl,td,cls:'noexec',txt,tags};   // cls=noexec: 灰色中性, 不做红黄指令色
+}
 function judge(t,q){
+  if((t.strat||'')==='打二板') return judgeErban(t,q);
   const p=PARAMS[t.strat]||PARAMS['小市值'];
   const px=q?q.price:null, cost=t.cost;
   const pnl = px? px/cost-1 : null;
@@ -385,13 +418,16 @@ function renderMon(q){
   const order={crit:0,sell:1,warn:2,hold:3,noexec:4};
   let html='';
   let totalDayPnl=0, hasDayPnl=false;   // 今日总盈亏(账户口径)
-  for(const strat of ['大市值','小市值']){
+  for(const strat of ['大市值','小市值','打二板']){
     if(STRAT_FILTER==='big'&&strat!=='大市值') continue;
     if(STRAT_FILTER==='small'&&strat!=='小市值') continue;
+    if(STRAT_FILTER==='erban'&&strat!=='打二板') continue;
     const grp=held.filter(t=>(t.strat||'小市值')===strat);
     if(grp.length===0) continue;
     const p=PARAMS[strat];
-    html+=`<div class="sec"><div class="sec-h"><span class="badge ${strat==='大市值'?'big':'small'}">${strat}策略</span><span class="hint">止损-${(p.SL*100).toFixed(0)}% / ${p.H}交易日</span></div>`;
+    const bcls = strat==='大市值'?'big':(strat==='小市值'?'small':'erban');
+    const pdesc = strat==='打二板' ? '📊纯监控·卖点自行决策' : `止损-${(p.SL*100).toFixed(0)}% / ${p.H}交易日`;
+    html+=`<div class="sec"><div class="sec-h"><span class="badge ${bcls}">${strat}策略</span><span class="hint">${pdesc}</span></div>`;
     const judged=grp.map(t=>({t,j:judge(t,q[t.code])}));
     if(SORT==='prio'){
       judged.sort((a,b)=> (order[a.j.cls]-order[b.j.cls]) || ((a.j.pnl??9)-(b.j.pnl??9)) );
@@ -439,7 +475,31 @@ function renderMon(q){
       <b style="font-size:18px;color:${sCol}">${totalDayPnl>=0?'+':''}${Math.round(totalDayPnl).toLocaleString()}元</b>
       <div style="font-size:10px;color:var(--sub);margin-top:2px">当天买入按成本价算,往日持仓按昨收算</div></div>`;
   }
-  document.getElementById('mon-body').innerHTML = (sumBar+html)||'<div class="empty">暂无持仓,去"交易记录"记一笔</div>';
+  // 整体收益卡:只放打二板(大/小市值暂不放,重心在打二板);尊重策略筛选
+  const stratMap={'大市值':'big','小市值':'small','打二板':'erban'};
+  let ovBar='';
+  const ovCards=[];
+  for(const strat of ['打二板']){
+    if(STRAT_FILTER==='big'||STRAT_FILTER==='small') continue;   // 筛到大/小市值时不显示打二板整体卡
+    const o=overallOfStrat(strat,q);
+    if(o.closedN===0 && o.heldN===0) continue;   // 该策略没记录则不显示
+    const overall=o.realized+o.floatPnl;
+    const oCol=overall>=0?'var(--up)':'var(--down)';
+    const rCol=o.realized>=0?'var(--up)':'var(--down)';
+    const fCol=o.floatPnl>=0?'var(--up)':'var(--down)';
+    const miss=o.floatMiss?`<span style="color:var(--warn);font-size:10px">·${o.floatMiss}只价待刷新</span>`:'';
+    ovCards.push(`<div class="card" style="border-color:${oCol};margin-bottom:6px;padding:9px 11px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <span><span class="badge ${stratMap[strat]}">${strat}</span> <span style="font-size:11px;color:var(--sub)">整体收益</span></span>
+        <b style="font-size:18px;color:${oCol}">${overall>=0?'+':''}${Math.round(overall).toLocaleString()}元</b></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--sub);margin-top:5px">
+        <span>已实现 <b style="color:${rCol}">${o.realized>=0?'+':''}${Math.round(o.realized).toLocaleString()}</b> · 浮动 <b style="color:${fCol}">${o.floatPnl>=0?'+':''}${Math.round(o.floatPnl).toLocaleString()}</b>元 ${miss}</span>
+        <span>持仓${o.heldN} · 了结${o.closedN}</span></div></div>`);
+  }
+  if(ovCards.length){
+    ovBar=`<div style="font-size:12px;color:var(--sub);margin:2px 2px 6px">🎯 整体收益(已实现+浮动)</div>`+ovCards.join('');
+  }
+  document.getElementById('mon-body').innerHTML = (ovBar+sumBar+html)||'<div class="empty">暂无持仓,去"交易记录"记一笔</div>';
   runHoldingDiagnostics(held,q);   // 异步渐进填充诊断行(不阻塞主渲染)
 }
 
@@ -458,8 +518,8 @@ async function runHoldingDiagnostics(held,q){
     const qq=q[t.code]; if(!qq){ el.innerHTML='<span style="color:var(--sub)">诊断数据获取失败</span>'; continue; }
     const parts=[];
     const pnl=qq.price/t.cost-1;
-    // ① 保本止盈线(回测证几乎不伤收益, 仅防大赚变亏)
-    if(pnl>=0.15){
+    // ① 保本止盈线(回测证几乎不伤收益, 仅防大赚变亏)—— 打二板是右尾策略, 止盈有害, 不提示
+    if(pnl>=0.15 && (t.strat||'')!=='打二板'){
       parts.push(`💰盈利<b style="color:var(--up)">+${(pnl*100).toFixed(0)}%</b> · 保本线<b>${t.cost}</b>(涨超15%,若跌回成本可考虑保本走)`);
     }
     // ② 行业集中度
@@ -483,7 +543,9 @@ async function diagAsync(t,el,parts){
       else if(hi.warn) parts.push(`📈前20+${(hi.r20*100).toFixed(0)}% <span style="color:var(--warn)">偏高</span>`);
     }
   }catch(e){}
-  const note='<span style="color:var(--sub);font-size:10px">ℹ️ 仅供参考,卖出仍按 10%止损/30天 纪律执行</span>';
+  const note = (t.strat||'')==='打二板'
+    ? '<span style="color:var(--sub);font-size:10px">ℹ️ 打二板为纯监控,不发卖出指令;卖点凭你盘感(赚卖高点/亏等反弹,看不到反弹再割)</span>'
+    : '<span style="color:var(--sub);font-size:10px">ℹ️ 仅供参考,卖出仍按 10%止损/30天 纪律执行</span>';
   el.innerHTML=(parts.length?parts.join('<br>')+'<br>':'')+note;
 }
 
@@ -498,6 +560,40 @@ function setStrat(m){
   if(LASTQ) renderMon(LASTQ);    // 有缓存直接重排,不重拉行情
 }
 
+// ============ 策略战绩统计(已了结逐笔→总盈亏/胜率/均盈/最大回撤) ============
+// 口径: 单笔盈亏金额=(卖出价-成本)×股数; 胜率=盈利笔数/总笔数;
+//       最大回撤=按卖出日期升序累加已实现盈亏得权益曲线, 峰值到谷底的最大回落(与回测口径一致)
+function strategyStats(closed){
+  const withAmt=closed.filter(t=>t.sellPrice&&t.qty);
+  const n=closed.length;
+  let totPnl=0, wins=0;
+  closed.forEach(t=>{
+    const amt=(t.sellPrice&&t.qty)?(t.sellPrice-t.cost)*t.qty:null;
+    const pct=(t.sellPnl!=null)?t.sellPnl:(t.sellPrice?t.sellPrice/t.cost-1:null);
+    if(amt!=null) totPnl+=amt;
+    const win=(amt!=null)?amt>0:((pct!=null)?pct>0:false);
+    if(win) wins++;
+  });
+  const seq=[...withAmt].sort((a,b)=>(a.sellDate||'').localeCompare(b.sellDate||''));
+  let cum=0,peak=0,maxDD=0;
+  seq.forEach(t=>{ cum+=(t.sellPrice-t.cost)*t.qty; if(cum>peak)peak=cum; const dd=peak-cum; if(dd>maxDD)maxDD=dd; });
+  return {n,winRate:n?wins/n:0,totPnl,avgPnl:withAmt.length?totPnl/withAmt.length:null,maxDD,hasAmt:withAmt.length>0};
+}
+
+// 按策略算整体收益 = 已实现累计(已了结) + 当前持仓浮动(用实时行情q)
+function overallOfStrat(strat,q){
+  const norm=t=>(t.strat||'小市值');
+  const closed=TRADES.filter(t=>t.hold==='了结'&&norm(t)===strat);
+  const held=TRADES.filter(t=>t.hold==='是'&&norm(t)===strat);
+  const st=strategyStats(closed);
+  let floatPnl=0,floatMiss=0,floatCnt=0;
+  held.forEach(t=>{
+    const qq=q&&q[t.code]; const px=qq?qq.price:null;
+    if(px!=null&&t.qty){ floatPnl+=(px-t.cost)*t.qty; floatCnt++; } else if(t.qty){ floatMiss++; }
+  });
+  return {realized:st.totPnl,floatPnl,floatMiss,floatCnt,closedN:st.n,heldN:held.length,winRate:st.winRate,hasClosedAmt:st.hasAmt};
+}
+
 // ============ 渲染管理页 ============
 function renderMng(){
   let html='';
@@ -505,7 +601,7 @@ function renderMng(){
   const watch=TRADES.filter(t=>t.hold==='持有-不执行');
   const closed=TRADES.filter(t=>t.hold==='了结');
   function card(t){
-    const bClass=(t.strat==='大市值')?'big':'small';
+    const bClass=(t.strat==='大市值')?'big':(t.strat==='打二板'?'erban':'small');
     return `<div class="card" onclick="openEdit('${t.code}_${t.date}')">
       <div class="row1"><div><span class="nm">${t.name}</span><span class="cd">${t.code}</span></div>
       <span class="badge ${bClass}">${t.strat||'小市值'}</span></div>
@@ -525,17 +621,83 @@ function renderMng(){
   }
   html+=`<div class="sec"><div class="sec-h">正常持仓(走策略) <span class="hint">${held.length}只</span></div>${held.map(card).join('')||'<div class="empty">无</div>'}</div>`;
   if(watch.length) html+=`<div class="sec"><div class="sec-h">只看不发信号 <span class="hint">${watch.length}只</span></div>${watch.map(card).join('')}</div>`;
-  if(closed.length){
+  // —— 打二板整体收益卡(已实现累计 + 当前持仓浮盈 = 整体收益;逐笔留痕) ——
+  let erbanCard='';   // 单独抽出, 交易记录页置顶
+  const erbanClosed=closed.filter(t=>(t.strat||'')==='打二板');
+  const erbanHeld=TRADES.filter(t=>t.hold==='是'&&(t.strat||'')==='打二板');
+  if(erbanClosed.length||erbanHeld.length){
+    const st=strategyStats(erbanClosed);
+    // 当前持仓浮盈(需实时价,用监控页缓存 LASTQ;拉不到则该只跳过并标注)
+    let floatPnl=0, floatCnt=0, floatMiss=0;
+    const heldRows=erbanHeld.map(t=>{
+      const q=LASTQ&&LASTQ[t.code];
+      const px=q?q.price:null;
+      const amt=(px!=null&&t.qty)?(px-t.cost)*t.qty:null;
+      const pct=(px!=null)?px/t.cost-1:null;
+      if(amt!=null){ floatPnl+=amt; floatCnt++; } else floatMiss++;
+      return {t,px,amt,pct,td:tradingDays(t.date)};
+    });
+    const realized=st.totPnl;
+    const overall=realized+floatPnl;
+    const oCol=overall>=0?'var(--up)':'var(--down)';
+    const rCol=realized>=0?'var(--up)':'var(--down)';
+    const fCol=floatPnl>=0?'var(--up)':'var(--down)';
+    // 已了结逐笔留痕
+    const sorted=[...erbanClosed].sort((a,b)=>(b.sellDate||'').localeCompare(a.sellDate||''));
+    let rows='';
+    sorted.forEach(t=>{
+      const amt=(t.sellPrice&&t.qty)?(t.sellPrice-t.cost)*t.qty:null;
+      const pct=(t.sellPnl!=null)?t.sellPnl:(t.sellPrice?t.sellPrice/t.cost-1:null);
+      const c=(amt!=null?amt:(pct||0))>=0?'var(--up)':'var(--down)';
+      const amtTxt=amt!=null?`${amt>=0?'+':''}${Math.round(amt).toLocaleString()}元`:'—';
+      const pctTxt=pct!=null?`${pct>=0?'+':''}${(pct*100).toFixed(1)}%`:'—';
+      rows+=`<div style="display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-top:1px solid var(--line)" onclick="openEdit('${t.code}_${t.date}')">
+        <span><b>${t.name}</b> <span class="cd">${t.code}</span></span>
+        <span style="color:var(--sub)">${t.date}→${t.sellDate||'—'} · ${t.cost}→${t.sellPrice??'—'}</span>
+        <span style="color:${c};font-weight:600;min-width:96px;text-align:right">${pctTxt} ${amtTxt}</span></div>`;
+    });
+    // 当前持仓浮盈逐笔
+    let hrows='';
+    heldRows.forEach(({t,px,amt,pct,td})=>{
+      const c=(amt!=null?amt:0)>=0?'var(--up)':'var(--down)';
+      const amtTxt=amt!=null?`${amt>=0?'+':''}${Math.round(amt).toLocaleString()}元`:'待刷新';
+      const pctTxt=pct!=null?`${pct>=0?'+':''}${(pct*100).toFixed(1)}%`:'—';
+      hrows+=`<div style="display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-top:1px solid var(--line)" onclick="openEdit('${t.code}_${t.date}')">
+        <span><b>${t.name}</b> <span class="cd">${t.code}</span> <span style="color:var(--sub);font-size:10px">持${td}天</span></span>
+        <span style="color:var(--sub)">${t.cost}→${px!=null?px.toFixed(2):'—'}</span>
+        <span style="color:${c};font-weight:600;min-width:96px;text-align:right">${pctTxt} ${amtTxt}</span></div>`;
+    });
+    const missNote = floatMiss? `<span style="color:var(--warn);font-size:10px">(${floatMiss}只实时价未取到,去监控页刷新后回来看)</span>`:'';
+    erbanCard=`<div class="sec"><div class="sec-h"><span class="badge erban">打二板整体收益</span><span class="hint">已了结${st.n}笔 · 持仓${erbanHeld.length}只</span></div>
+      <div class="card" style="border-color:${oCol}">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <span style="font-size:13px">🎯 整体收益(已实现+浮动)</span>
+          <b style="font-size:24px;color:${oCol}">${overall>=0?'+':''}${Math.round(overall).toLocaleString()}元</b></div>
+        <div style="display:flex;gap:16px;font-size:12px;margin-top:8px;flex-wrap:wrap">
+          <span style="color:var(--sub)">已实现 <b style="color:${rCol}">${realized>=0?'+':''}${Math.round(realized).toLocaleString()}元</b></span>
+          <span style="color:var(--sub)">当前浮动 <b style="color:${fCol}">${floatPnl>=0?'+':''}${Math.round(floatPnl).toLocaleString()}元</b> ${missNote}</span></div>
+        <div style="display:flex;gap:14px;font-size:12px;color:var(--sub);margin-top:6px;flex-wrap:wrap">
+          <span>了结胜率 <b style="color:var(--txt)">${(st.winRate*100).toFixed(0)}%</b></span>
+          <span>单笔均盈 <b style="color:${st.avgPnl>=0?'var(--up)':'var(--down)'}">${st.avgPnl!=null?(st.avgPnl>=0?'+':'')+Math.round(st.avgPnl).toLocaleString()+'元':'—'}</b></span>
+          <span>已实现最大回撤 <b style="color:var(--down)">-${Math.round(st.maxDD).toLocaleString()}元</b></span></div>
+        ${hrows?`<div style="font-size:11px;color:var(--erban);margin-top:10px;font-weight:600">📈 当前持仓(浮盈,自行择时卖)</div><div>${hrows}</div>`:''}
+        ${rows?`<div style="font-size:11px;color:var(--sub);margin-top:10px;font-weight:600">📋 已了结留痕</div><div>${rows}</div>`:''}
+        <div style="font-size:10px;color:var(--sub);margin-top:8px">整体收益=已了结累计+当前持仓浮动(浮动随行情变,以监控页最近一次刷新价计)。最大回撤仅按已了结权益曲线。</div>
+      </div></div>`;
+  }
+  // 通用已了结区:排除打二板(打二板已有上方专属战绩卡,避免重复)
+  const otherClosed=closed.filter(t=>(t.strat||'')!=='打二板');
+  if(otherClosed.length){
     // 累计实现盈亏金额
     let totAmt=0, hasAmt=false;
-    closed.forEach(t=>{ if(t.sellPrice&&t.qty){ totAmt+=(t.sellPrice-t.cost)*t.qty; hasAmt=true; } });
+    otherClosed.forEach(t=>{ if(t.sellPrice&&t.qty){ totAmt+=(t.sellPrice-t.cost)*t.qty; hasAmt=true; } });
     const totCol=totAmt>=0?'var(--up)':'var(--down)';
     const totTxt=hasAmt?` · 累计 <b style="color:${totCol}">${totAmt>=0?'+':''}${totAmt.toFixed(0)}元</b>`:'';
     // 按卖出日期倒序
-    const sorted=[...closed].sort((a,b)=>(b.sellDate||'').localeCompare(a.sellDate||''));
-    html+=`<div class="sec"><div class="sec-h">已了结 <span class="hint">${closed.length}笔${totTxt}</span></div>${sorted.map(closedCard).join('')}</div>`;
+    const sorted=[...otherClosed].sort((a,b)=>(b.sellDate||'').localeCompare(a.sellDate||''));
+    html+=`<div class="sec"><div class="sec-h">已了结(大/小市值) <span class="hint">${otherClosed.length}笔${totTxt}</span></div>${sorted.map(closedCard).join('')}</div>`;
   }
-  document.getElementById('mng-body').innerHTML=html;
+  document.getElementById('mng-body').innerHTML=erbanCard+html;   // 打二板整体收益卡置顶
   renderSyncUI();
 }
 
