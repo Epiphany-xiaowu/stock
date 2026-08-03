@@ -46,6 +46,7 @@
   .act.hold{background:var(--card2);color:var(--sub)}
   .act.sell{background:rgba(255,77,79,.12);color:#ff8f8f;border:1px solid rgba(255,77,79,.3)}
   .act.warn{background:rgba(255,176,32,.12);color:var(--warn);border:1px solid rgba(255,176,32,.3)}
+  .act.wait{background:rgba(56,135,229,.12);color:#7fb0e0;border:1px solid rgba(56,135,229,.35)}
   .act.crit{background:rgba(255,77,79,.2);color:#ffb3b3;border:1px solid rgba(255,77,79,.5);font-weight:600}
   .act.noexec{background:var(--card2);color:#6b7280}
   .btn{display:block;width:100%;padding:13px;border:none;border-radius:12px;
@@ -104,7 +105,7 @@
 </div>
 <header>
   <h1>A股双策略助手 <span class="hint" id="stamp"></span></h1>
-  <div class="hint">大市值 -10%/30天 · 小市值 -6%/25天 · 打二板 纯监控(卖点自行决策)</div>
+  <div class="hint">大市值 -10%→红盘日卖(≤3天)/30天 · 小市值 -6%/25天 · 打二板 纯监控(卖点自行决策)</div>
   <div class="env" id="env">大盘环境:点"刷新"获取</div>
   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
     <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub)">
@@ -378,14 +379,23 @@ function judge(t,q){
   }
   const broke = pnl<=-p.SL;
   const expire = td>=p.H;
+  const isBig = (t.strat||'')==='大市值';
+  const dc = q.prev>0 ? px/q.prev-1 : null;   // 当日涨幅(相对昨收),用于大市值"红盘日卖"判定
   let cls='hold', txt='持有', tags=[];
   if(broke||expire){
     const reason = broke? `破止损-${(p.SL*100).toFixed(0)}%` : `满${p.H}天到期`;
-    // 卖出时点:默认当日尾盘卖(回测证尾盘优于次日开盘);仅跌停相关例外
+    tags.push(reason);
+    // 卖出时点:默认当日尾盘卖;跌停相关例外优先(流动性>择时)
     if(isLimit){ cls='crit'; txt='🚨已跌停·次日开盘必抛'; }
     else if(nearLimit&&broke){ cls='crit'; txt='🚨盘中立即卖(濒临跌停抢流动性)'; }
-    else { cls='sell'; txt='⚠️今日尾盘卖出'; }
-    tags.push(reason);
+    // 大市值·红盘日卖(回测终版第三十章):破止损但未到期,今日绿盘不卖、持有等红盘;今日红盘尾盘卖(最多等3天)
+    else if(isBig && broke && !expire && dc!==null && dc<0){
+      cls='wait'; txt='⏳破止损·今日绿盘 → 持有,等红盘日尾盘卖(最多3天)';
+    }
+    else if(isBig && broke && !expire){
+      cls='sell'; txt='⚠️今日红盘 → 尾盘卖出(红盘日卖)';
+    }
+    else { cls='sell'; txt='⚠️今日尾盘卖出'; }   // 小市值破止损/到期票/大市值到期 照旧
   } else {
     if(pnl>-p.SL-CRIT && pnl<=-p.SL+CRIT){ cls='warn'; tags.push('临界!尾盘紧盯'); }
     if(td===p.H-1) tags.push('明日到期');
@@ -415,7 +425,7 @@ function renderMon(q){
   // 大盘环境
   let envTxt=idxCodes.map(c=>{const x=q[c];return x?`${INDEX[c]} ${x.price.toFixed(0)}(${((x.price/x.prev-1)*100).toFixed(1)}%)`:'';}).filter(Boolean).join(' · ');
   document.getElementById('env').textContent = envTxt||'大盘环境获取失败';
-  const order={crit:0,sell:1,warn:2,hold:3,noexec:4};
+  const order={crit:0,sell:1,wait:2,warn:3,hold:4,noexec:5};
   let html='';
   let totalDayPnl=0, hasDayPnl=false;   // 今日总盈亏(账户口径)
   for(const strat of ['大市值','小市值','打二板']){
@@ -426,7 +436,7 @@ function renderMon(q){
     if(grp.length===0) continue;
     const p=PARAMS[strat];
     const bcls = strat==='大市值'?'big':(strat==='小市值'?'small':'erban');
-    const pdesc = strat==='打二板' ? '📊纯监控·卖点自行决策' : `止损-${(p.SL*100).toFixed(0)}% / ${p.H}交易日`;
+    const pdesc = strat==='打二板' ? '📊纯监控·卖点自行决策' : (strat==='大市值' ? '止损-10%→红盘日尾盘卖(≤3天) / 30交易日' : `止损-${(p.SL*100).toFixed(0)}% / ${p.H}交易日`);
     html+=`<div class="sec"><div class="sec-h"><span class="badge ${bcls}">${strat}策略</span><span class="hint">${pdesc}</span></div>`;
     const judged=grp.map(t=>({t,j:judge(t,q[t.code])}));
     if(SORT==='prio'){
