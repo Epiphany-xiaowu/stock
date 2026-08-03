@@ -261,6 +261,7 @@ const INDEX={sh000001:'上证',sz399001:'深证',sz399006:'创业板'};
 let SORT=localStorage.getItem('sortmode')||'prio';   // 排序方式
 let STRAT_FILTER=localStorage.getItem('stratfilter')||'all';   // 策略筛选: all|big|small
 let LASTQ=null;                                       // 缓存最近一次行情,切排序免重拉
+let LASTKL={};                                        // 缓存大市值持仓票历史日K(不复权),供精确红盘日卖判定
 
 // ============ 示例持仓(仅新设备首次打开的演示数据;你的真实数据在云同步/本地) ============
 const SEED=[
@@ -377,6 +378,11 @@ function judge(t,q){
     const chg=px/q.prev-1, lim=limitRatio(t.code,q.name||t.name), down=-chg;
     isLimit = down>=lim-0.003; nearLimit = down>=lim*0.8;
   }
+  // ★大市值·精确红盘日卖:有持仓历史日K时,严格复现回测(识别止损触发日/数满3天/反弹回-10%内也持续跟踪);拉不到K线则回退下方无状态近似
+  if((t.strat||'')==='大市值' && LASTKL[t.code] && LASTKL[t.code].length){
+    const r=judgeBigRedday(t,q,LASTKL[t.code],{isLimit,nearLimit});
+    if(r) return r;
+  }
   const broke = pnl<=-p.SL;
   const expire = td>=p.H;
   const isBig = (t.strat||'')==='大市值';
@@ -413,6 +419,10 @@ async function refresh(){
   const idxCodes=Object.keys(INDEX);
   const q=await fetchQuotes([...codes,...idxCodes]);
   LASTQ=q;                       // 缓存,切排序时复用
+  // 预取大市值持仓票历史日K(不复权),供精确红盘日卖判定;拉不到的票自动回退到无状态近似
+  const bigCodes=[...new Set(held.filter(t=>(t.strat||'')==='大市值').map(t=>t.code).filter(Boolean))];
+  LASTKL={};
+  await Promise.all(bigCodes.map(async c=>{ LASTKL[c]=await fetchStockKlineFull(c); }));
   renderMon(q);
   const now=new Date();
   document.getElementById('mon-ts').textContent='刷新于 '+now.toLocaleString('zh-CN');
@@ -1102,6 +1112,52 @@ function ma(arr,n){ if(arr.length<n) return null; return arr.slice(-n).reduce((a
 async function fetchStockKline(code){
   const url=`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${code},day,,,80,qfq`;
   try{ const r=await fetch(url); const d=await r.json(); const node=d.data[code]; const kl=node.qfqday||node.day||[]; return kl.map(x=>parseFloat(x[2])); }catch(e){ return []; }
+}
+// 不复权日K(param不带qfq),与真实成本/实时价同口径,返回近120交易日 [{d:'YYYY-MM-DD',o,c}]
+async function fetchStockKlineFull(code){
+  const url=`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${code},day,,,120,`;
+  try{ const r=await fetch(url); const d=await r.json(); const node=d.data[code]; const kl=node.day||node.qfqday||[]; return kl.map(x=>({d:x[0],o:+x[1],c:+x[2]})); }catch(e){ return []; }
+}
+// 严格复现回测的大市值"红盘日卖"状态机(第三十章):不复权日K,与真实成本/实时价同口径。
+// 从买入日重放→找止损触发日→止损后第一个红盘日(收盘≥前收)尾盘卖、最多等3天。
+// 返回 {pnl,td,cls,txt,tags,stop};无法定位/疑似除权/从未破止损→返回null(交回judge走到期/近似逻辑)。
+function judgeBigRedday(t,q,seq,flags){
+  const H=30, SL=0.10, px=q.price, cost=t.cost;
+  if(!seq||seq.length<2||!(px>0)||!(cost>0)) return null;
+  const D=seq.map(x=>x.d), C=seq.map(x=>x.c);
+  C[C.length-1]=px;                                          // 今日收盘用实时价(盘中动态)
+  const last=C.length-1;
+  const bd='20'+String(t.date).padStart(6,'0').replace(/(..)(..)(..)/,'$1-$2-$3');
+  const bi=D.indexOf(bd);
+  if(bi<0||bi>=last) return null;                            // 买入日不在序列(停牌/超窗)或就是今天→回退
+  for(let i=bi+1;i<=last;i++){ if(C[i-1]>0 && C[i]/C[i-1]-1 < -0.11) return null; }   // 相邻跌幅超跌停=疑似除权,口径失效→回退
+  let si=-1;
+  for(let i=bi+1;i<=last;i++){ if(C[i]/cost-1 <= -SL){ si=i; break; } }               // 止损触发日:收盘破成本-10%
+  if(si<0) return null;                                      // 从未破止损→回退(现有逻辑管到期/临界/持有)
+  const pnl=px/cost-1, td=last-bi, stop=+(cost*(1-SL)).toFixed(2);
+  const {isLimit,nearLimit}=flags;
+  const tags=[`止损触发${D[si].slice(5)}`];
+  let rj=-1; const win=Math.min(si+3,last);
+  for(let j=si+1;j<=win;j++){ if(C[j]>=C[j-1]){ rj=j; break; } }                      // 止损后第一个红盘日
+  if(rj<0 && win===si+3) rj=si+3;                            // 满3天仍无红盘→第3天强制卖
+  let cls,txt;
+  if(last===si){                                             // 今天刚收盘破止损
+    cls='wait'; txt='⏳今日收盘破止损 → 今日不卖,明日起等红盘日尾盘卖(最多3天)';
+  } else if(rj<0){                                           // 还在等(未红且未满3天)
+    if(td>=H){ cls=isLimit?'crit':'sell'; txt=isLimit?'🚨满30天且已跌停·次日开盘抛':'⚠️满30天到期 → 今日尾盘卖出'; tags.push(`满${H}天`); }
+    else { cls='wait'; txt=`⏳已破止损第${last-si}天·今日未红 → 持有,等红盘日尾盘卖(最多3天)`; }
+  } else if(rj===last){                                      // 今天正是卖点
+    const redday=C[last]>=C[last-1];
+    if(isLimit){ cls='crit'; txt='🚨已跌停·次日开盘必抛'; }
+    else if(nearLimit){ cls='crit'; txt='🚨盘中立即卖(濒临跌停抢流动性)'; }
+    else { cls='sell'; txt='⚠️今日尾盘卖出('+(redday?'红盘日':'满3天强制')+')'; }
+  } else {                                                   // rj<last:卖点已过,历史上早该卖
+    cls='crit'; txt=`🔔按红盘日卖规则 ${D[rj].slice(5)} 已应卖出,请核对是否已清仓`;
+  }
+  if(cls==='wait' && (isLimit||nearLimit)){                  // 等红盘期间遇跌停→流动性优先,不死等
+    cls='crit'; txt=isLimit?'🚨已跌停·次日开盘必抛':'🚨盘中立即卖(濒临跌停抢流动性)';
+  }
+  return {pnl,td,cls,txt,tags,stop};
 }
 // 获取同花顺人气榜Top100(⚠️仅供中性展示,不参与选股/评分/排序)
 // 2026-07 Tushare权威重验+回归控制证明:热度是噪声甚至有害(在榜vs榜外仅差1.6点、相关+0.014,
