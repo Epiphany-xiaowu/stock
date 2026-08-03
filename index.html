@@ -392,8 +392,8 @@ function judge(t,q){
     const reason = broke? `破止损-${(p.SL*100).toFixed(0)}%` : `满${p.H}天到期`;
     tags.push(reason);
     // 卖出时点:默认当日尾盘卖;跌停相关例外优先(流动性>择时)
-    if(isLimit){ cls='crit'; txt='🚨已跌停·次日开盘必抛'; }
-    else if(nearLimit&&broke&&!isBig){ cls='crit'; txt='🚨盘中立即卖(濒临跌停抢流动性)'; }   // 仅小市值抢流动性;大市值濒临跌停不割,走下方红盘日卖
+    if(isLimit&&!isBig){ cls='crit'; txt='🚨已跌停·次日开盘必抛'; }                          // 仅小市值:封死次日抛
+    else if(nearLimit&&broke&&!isBig){ cls='crit'; txt='🚨盘中立即卖(濒临跌停抢流动性)'; }   // 仅小市值抢流动性;大市值跌停/濒临跌停均不割,走下方红盘日卖
     // 大市值·红盘日卖(回测终版第三十章):破止损但未到期,今日绿盘不卖、持有等红盘;今日红盘尾盘卖(最多等3天)
     else if(isBig && broke && !expire && dc!==null && dc<0){
       cls='wait'; txt='⏳破止损·今日绿盘 → 持有,等红盘日尾盘卖(最多3天)';
@@ -1146,16 +1146,14 @@ function judgeBigRedday(t,q,seq,flags){
   } else if(rj<0){                                           // 还在等(未红且未满3天)
     if(td>=H){ cls=isLimit?'crit':'sell'; txt=isLimit?'🚨满30天且已跌停·次日开盘抛':'⚠️满30天到期 → 今日尾盘卖出'; tags.push(`满${H}天`); }
     else { cls='wait'; txt=`⏳已破止损第${last-si}天·今日未红 → 持有,等红盘日尾盘卖(最多3天)`; }
-  } else if(rj===last){                                      // 今天正是卖点
+  } else if(rj===last){                                      // 今天正是卖点(红盘日必非跌停;满3天强制那天照常卖)
     const redday=C[last]>=C[last-1];
-    if(isLimit){ cls='crit'; txt='🚨已跌停封死·次日开盘抛(想卖卖不掉)'; }
-    else { cls='sell'; txt='⚠️今日尾盘卖出('+(redday?'红盘日':'满3天强制')+')'; }
+    cls='sell'; txt='⚠️今日尾盘卖出('+(redday?'红盘日':'满3天强制')+')';
+    if(isLimit) tags.push('今日封死·若卖不掉次日开盘处理');
   } else {                                                   // rj<last:卖点已过,历史上早该卖
     cls='crit'; txt=`🔔按红盘日卖规则 ${D[rj].slice(5)} 已应卖出,请核对是否已清仓`;
   }
-  if(cls==='wait' && isLimit){                               // 等红盘期间:仅"已跌停封死(想卖卖不掉)"才次日开盘抛;濒临跌停不抢跑,继续等红盘(不割在恐慌地板)
-    cls='crit'; txt='🚨已跌停封死·次日开盘抛(想卖卖不掉)';
-  }
+  if(cls==='wait' && isLimit){ tags.push('今日跌停封死·仍等红盘日卖'); }   // 封死也不次日抛,继续等红盘(封死日必非红盘,自然跳过)
   return {pnl,td,cls,txt,tags,stop};
 }
 // 获取同花顺人气榜Top100(⚠️仅供中性展示,不参与选股/评分/排序)
