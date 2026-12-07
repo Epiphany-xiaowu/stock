@@ -430,7 +430,8 @@ const DEFAULT_STATE={
     feeRules:[{from:'2000-01-01',to:'',rate:20}],
     costRules:{commissionRate:0.0095,stampRate:0.05}
   },
-  trades:[]
+  trades:[],
+  meta:{updatedAt:0}
 };
 
 let STATE=loadState();
@@ -480,6 +481,35 @@ async function sha256(s){
 }
 
 // ================= 数据存取 =================
+// 设置归一化：兼容旧版本字段，补齐默认值
+function normalizeSettings(raw){
+  const s=Object.assign({},DEFAULT_STATE.settings,raw||{});
+  // 旧版本是单一本金，迁移成一条兜底配比规则
+  if(!Array.isArray(s.capitalRules)||!s.capitalRules.length){
+    s.capitalRules=[{
+      from:'2000-01-01',
+      wcl:num(s.wclCapital)||100000,
+      dhy:num(s.dhyCapital)||100000
+    }];
+  }
+  delete s.wclCapital;
+  delete s.dhyCapital;
+  s.costRules=Object.assign({commissionRate:0.0095,stampRate:0.05},s.costRules||{});
+  // 旧版本只有单一 feeRate，迁移成一条兜底规则
+  if(!Array.isArray(s.feeRules)||!s.feeRules.length){
+    s.feeRules=[{from:'2000-01-01',to:'',rate:num(s.feeRate)||20}];
+  }
+  // 旧版本规则只有 from，没有 to：按"下一条起始日的前一天"补齐
+  s.feeRules=s.feeRules.slice().sort((a,b)=>String(a.from).localeCompare(String(b.from)));
+  s.feeRules.forEach((r,i)=>{
+    if(r.to===undefined||r.to===null){
+      const next=s.feeRules[i+1];
+      r.to=next?addDays(next.from,-1):'';
+    }
+  });
+  delete s.feeRate;
+  return s;
+}
 function loadState(){
   try{
     const raw=localStorage.getItem(KEY);
@@ -491,33 +521,9 @@ function loadState(){
       return init;
     }
     const d=JSON.parse(raw);
-    const s=Object.assign({},DEFAULT_STATE.settings,d.settings||{});
-    // 旧版本是单一本金，迁移成一条兜底配比规则
-    if(!Array.isArray(s.capitalRules)||!s.capitalRules.length){
-      s.capitalRules=[{
-        from:'2000-01-01',
-        wcl:num(s.wclCapital)||100000,
-        dhy:num(s.dhyCapital)||100000
-      }];
-    }
-    delete s.wclCapital;
-    delete s.dhyCapital;
-    s.costRules=Object.assign({commissionRate:0.0095,stampRate:0.05},s.costRules||{});
-    // 旧版本只有单一 feeRate，迁移成一条兜底规则
-    if(!Array.isArray(s.feeRules)||!s.feeRules.length){
-      s.feeRules=[{from:'2000-01-01',to:'',rate:num(s.feeRate)||20}];
-    }
-    // 旧版本规则只有 from，没有 to：按"下一条起始日的前一天"补齐
-    s.feeRules=s.feeRules.slice().sort((a,b)=>String(a.from).localeCompare(String(b.from)));
-    s.feeRules.forEach((r,i)=>{
-      if(r.to===undefined||r.to===null){
-        const next=s.feeRules[i+1];
-        r.to=next?addDays(next.from,-1):'';
-      }
-    });
-    delete s.feeRate;
-    d.settings=s;
+    d.settings=normalizeSettings(d.settings);
     d.trades=Array.isArray(d.trades)?d.trades:[];
+    d.meta=d.meta||{updatedAt:0};
     // 清理历史版本自动写入的示例数据（只清 isDemo=true 的，真实数据不受影响）
     if(d.isDemo===true){
       d.trades=[];
@@ -530,8 +536,16 @@ function loadState(){
   }
 }
 function saveState(){
+  touchLocal();
   localStorage.setItem(KEY,JSON.stringify(STATE));
   if(!_syncing && isAdmin() && ghToken()) schedulePush();
+}
+
+// 本地数据版本号：用于和云端比对，避免旧数据覆盖新数据
+function localUpdatedAt(){ return (STATE.meta&&STATE.meta.updatedAt)||0; }
+function touchLocal(){
+  STATE.meta=STATE.meta||{};
+  STATE.meta.updatedAt=Date.now();
 }
 
 // ================= 云同步（GitHub Gist：私有全量 + 公开脱敏） =================
@@ -564,11 +578,14 @@ function setSyncStatus(s){
 }
 async function ghEnsureGist(desc,filename,content){
   const cfg=loadSync();
-  const idKey=desc==='private'?'gistId':'publicGistId';
+  // 注意：desc 传的是完整描述（fund_ledger_private / fund_ledger_public）
+  const idKey=desc==='fund_ledger_private'?'gistId':'publicGistId';
   if(cfg[idKey]){
     const r=await fetch('https://api.github.com/gists/'+cfg[idKey],{headers:ghHeaders()});
     if(r.ok) return await r.json();
     if(r.status!==404) throw new Error(ghErr(r.status));
+    delete cfg[idKey];
+    saveSync(cfg);
   }
   const list=await fetch('https://api.github.com/gists?per_page=100',{headers:ghHeaders()});
   if(!list.ok) throw new Error(ghErr(list.status));
@@ -592,10 +609,21 @@ async function ghPatch(gistId,filename,content){
   if(!r.ok) throw new Error(ghErr(r.status));
   return await r.json();
 }
+// 批量更新/删除文件：值为 null 表示删除该文件
+async function ghPatchFiles(gistId,files){
+  const r=await fetch('https://api.github.com/gists/'+gistId,{
+    method:'PATCH',
+    headers:Object.assign({'Content-Type':'application/json'},ghHeaders()),
+    body:JSON.stringify({files:files})
+  });
+  if(!r.ok) throw new Error(ghErr(r.status));
+  return await r.json();
+}
 function buildPrivatePayload(){
+  touchLocal();
   return JSON.stringify({
     version:2,
-    updatedAt:Date.now(),
+    updatedAt:localUpdatedAt(),
     accounts:loadAccounts(),
     settings:STATE.settings,
     trades:STATE.trades,
@@ -631,19 +659,23 @@ async function syncPush(silent){
   setSyncStatus('同步中…');
   try{
     const cfg=loadSync();
-    const g=await ghEnsureGist('fund_ledger_private',PRIVATE_FILE,buildPrivatePayload());
-    await ghPatch(g.id,PRIVATE_FILE,buildPrivatePayload());
+    const priv=buildPrivatePayload();
+    const g=await ghEnsureGist('fund_ledger_private',PRIVATE_FILE,priv);
+    await ghPatch(g.id,PRIVATE_FILE,priv);
     cfg.gistId=g.id;
     cfg.owner=(g.owner&&g.owner.login)||cfg.owner||'';
     saveSync(cfg);
 
-    const pg=await ghEnsureGist('fund_ledger_public',PUBLIC_FILE,buildPublicPayload());
-    await ghPatch(pg.id,PUBLIC_FILE,buildPublicPayload());
+    const pub=buildPublicPayload();
+    const pg=await ghEnsureGist('fund_ledger_public',PUBLIC_FILE,pub);
+    // 同时清掉公开 Gist 里可能残留的私有文件（历史 bug 造成的数据泄露）
+    await ghPatchFiles(pg.id,{[PUBLIC_FILE]:{content:pub},[PRIVATE_FILE]:null});
     cfg.publicGistId=pg.id;
     cfg.pubOwner=(pg.owner&&pg.owner.login)||cfg.pubOwner||'';
     saveSync(cfg);
 
     _lastPub=Date.now();
+    localStorage.setItem(KEY,JSON.stringify(STATE));
     setSyncStatus('已同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
     if(!silent) toast('已同步到云端');
     return true;
@@ -655,6 +687,51 @@ async function syncPush(silent){
     _syncing=false;
   }
 }
+// 只发布公开脱敏快照（供 DHY 定时刷新），不动私有数据
+async function publishSnapshot(){
+  if(!ghToken()||_syncing) return false;
+  _syncing=true;
+  try{
+    const cfg=loadSync();
+    const pub=buildPublicPayload();
+    let id=cfg.publicGistId;
+    if(!id){
+      const pg=await ghEnsureGist('fund_ledger_public',PUBLIC_FILE,pub);
+      id=pg.id;
+      cfg.publicGistId=id;
+      cfg.pubOwner=(pg.owner&&pg.owner.login)||cfg.pubOwner||'';
+      saveSync(cfg);
+    }
+    await ghPatchFiles(id,{[PUBLIC_FILE]:{content:pub},[PRIVATE_FILE]:null});
+    _lastPub=Date.now();
+    return true;
+  }catch(e){
+    return false;
+  }finally{
+    _syncing=false;
+  }
+}
+// 清理公开 Gist 里可能残留的私有文件（历史 bug 造成的数据泄露）
+async function purgePublicLeak(){
+  const cfg=loadSync();
+  if(!ghToken()) return;
+  try{
+    let id=cfg.publicGistId;
+    if(!id){
+      // 本机不知道公开 Gist ID：按描述搜索
+      const list=await fetch('https://api.github.com/gists?per_page=100',{headers:ghHeaders()});
+      if(!list.ok) return;
+      const arr=await list.json();
+      const found=arr.find(g=>g.description==='fund_ledger_public');
+      if(!found) return;
+      id=found.id;
+      cfg.publicGistId=id;
+      cfg.pubOwner=(found.owner&&found.owner.login)||cfg.pubOwner||'';
+      saveSync(cfg);
+    }
+    await ghPatchFiles(id,{[PRIVATE_FILE]:null});
+  }catch(e){ /* 文件不存在时忽略 */ }
+}
 function schedulePush(){
   clearTimeout(_pushTimer);
   _pushTimer=setTimeout(()=>{ syncPush(true); },3000);
@@ -662,7 +739,22 @@ function schedulePush(){
 async function syncPull(silent){
   const cfg=loadSync();
   if(!ghToken()){ if(!silent) toast('请先填写 GitHub Token'); return false; }
-  if(!cfg.gistId){ if(!silent) toast('云端还没有私有 Gist，请先上传一次'); return false; }
+  if(!cfg.gistId){
+    // 本机不知道 Gist ID：先按描述搜索一次
+    try{
+      const list=await fetch('https://api.github.com/gists?per_page=100',{headers:ghHeaders()});
+      if(!list.ok) throw new Error(ghErr(list.status));
+      const arr=await list.json();
+      const found=arr.find(g=>g.description==='fund_ledger_private');
+      if(!found){ if(!silent) toast('云端还没有数据，请先上传一次'); return false; }
+      cfg.gistId=found.id;
+      cfg.owner=(found.owner&&found.owner.login)||cfg.owner||'';
+      saveSync(cfg);
+    }catch(e){
+      if(!silent) toast('查找云端数据失败：'+e.message);
+      return false;
+    }
+  }
   if(_syncing) return false;
   _syncing=true;
   setSyncStatus('拉取中…');
@@ -679,14 +771,22 @@ async function syncPull(silent){
       content=await rr.text();
     }
     const d=JSON.parse(content);
+    const cloudAt=Number(d.updatedAt)||0;
+    const localAt=localUpdatedAt();
+    // 本地比云端新（且差距超过 3 秒）→ 说明本机有未上传的改动，改为上传
+    if(localAt&&cloudAt&&localAt-cloudAt>3000){
+      _syncing=false;
+      setSyncStatus('本地较新，正在上传…');
+      return await syncPush(silent);
+    }
     if(d.accounts) saveAccounts(d.accounts);
-    if(d.settings) STATE.settings=d.settings;
+    if(d.settings) STATE.settings=normalizeSettings(d.settings);
     if(Array.isArray(d.trades)) STATE.trades=d.trades;
     STATE.isDemo=!!d.isDemo;
-    STATE.meta={updatedAt:d.updatedAt||0};
+    STATE.meta={updatedAt:cloudAt||Date.now()};
     localStorage.setItem(KEY,JSON.stringify(STATE));
     syncSettingsToForm(); renderAll();
-    setSyncStatus('已拉取 '+(d.updatedAt?new Date(d.updatedAt).toLocaleString('zh-CN'):''));
+    setSyncStatus('已拉取 '+(cloudAt?new Date(cloudAt).toLocaleString('zh-CN'):''));
     if(!silent) toast('已从云端拉取');
     return true;
   }catch(e){
@@ -703,7 +803,51 @@ function saveToken(){
   const cfg=loadSync(); cfg.token=t; saveSync(cfg);
   document.getElementById('sync-token').value='';
   toast('Token 已保存');
-  syncPush(false);
+  syncInit();
+}
+// 首次接入云端：云端已有数据就拉下来，没有才上传本机
+async function syncInit(){
+  if(!ghToken()) return false;
+  if(_syncing) return false;
+  _syncing=true;
+  setSyncStatus('检查云端…');
+  try{
+    const cfg=loadSync();
+    let gistId=cfg.gistId;
+    // 本机没有记录 Gist ID 时，按描述在账号下搜索
+    if(!gistId){
+      const list=await fetch('https://api.github.com/gists?per_page=100',{headers:ghHeaders()});
+      if(!list.ok) throw new Error(ghErr(list.status));
+      const arr=await list.json();
+      const found=arr.find(g=>g.description==='fund_ledger_private');
+      if(found){
+        gistId=found.id;
+        cfg.gistId=gistId;
+        cfg.owner=(found.owner&&found.owner.login)||cfg.owner||'';
+        saveSync(cfg);
+      }
+    }
+    _syncing=false;
+    if(gistId){
+      // 云端已有 → 拉取（本地更新则自动改为上传）
+      const ok=await syncPull(false);
+      if(ok){
+        await purgePublicLeak();
+        toast('已从云端恢复数据');
+        return true;
+      }
+      return false;
+    }
+    // 云端没有 → 上传本机
+    const pushed=await syncPush(false);
+    if(pushed) toast('已创建云端数据');
+    return pushed;
+  }catch(e){
+    _syncing=false;
+    setSyncStatus('接入失败：'+e.message);
+    toast('接入失败：'+e.message);
+    return false;
+  }
 }
 function clearToken(){
   if(!confirm('清除本机 Token？清除后无法再上传/拉取。')) return;
@@ -852,7 +996,7 @@ async function refreshQuotes(manual){
   renderAll();
   if(manual) toast(Object.keys(q).length?'行情已刷新':'行情获取失败，请检查网络');
   // 交易时段每分钟把最新数字发布给 DHY（只更新公开快照）
-  if(isAdmin()&&ghToken()&&Date.now()-_lastPub>60000) syncPush(true);
+  if(isAdmin()&&ghToken()&&Date.now()-_lastPub>60000) publishSnapshot();
 }
 
 // ================= 计算核心（配比与抽成均按买入日） =================
@@ -1255,6 +1399,8 @@ async function doLogin(){
   renderHeader(); renderAll();
   if(isAdmin()){
     REMOTE=null;          // 管理员用本地全量数据
+    // 先拉云端最新，再刷新行情
+    if(ghToken()) await syncPull(true);
     refreshQuotes(false);
     scheduleRefresh();
   }else{
@@ -1701,10 +1847,11 @@ async function init(){
   renderAll();
   if(isAdmin()){
     REMOTE=null;
+    // 关键顺序：先拉云端最新，再刷新行情（行情刷新会触发快照发布）
+    if(ghToken()) await syncPull(true);
+    purgePublicLeak();
     refreshQuotes(false);
     scheduleRefresh();
-    // 管理员且有 token：启动时拉一次最新
-    if(isAdmin()&&ghToken()) syncPull(true);
   }else{
     startSnapshotTimer();
   }
