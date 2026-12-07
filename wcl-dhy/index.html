@@ -350,6 +350,7 @@
       </div>
       <button class="btn" onclick="syncPush(false)">上传到云端（含脱敏快照）</button>
       <button class="btn gray" onclick="syncPull(false)">从云端拉取</button>
+      <button class="btn gray" onclick="forcePullFromCloud()">强制用云端覆盖本机</button>
       <button class="btn gray" onclick="showDhyLink()">生成 DHY 链接</button>
       <button class="btn gray" onclick="rebuildPublicGist()">重建公开快照（换新链接）</button>
       <button class="btn gray" onclick="exportLedgerCfg()">下载 ledger.json（让链接更干净）</button>
@@ -737,7 +738,7 @@ function schedulePush(){
   clearTimeout(_pushTimer);
   _pushTimer=setTimeout(()=>{ syncPush(true); },3000);
 }
-async function syncPull(silent){
+async function syncPull(silent,force){
   const cfg=loadSync();
   if(!ghToken()){ if(!silent) toast('请先填写 GitHub Token'); return false; }
   if(!cfg.gistId){
@@ -775,7 +776,8 @@ async function syncPull(silent){
     const cloudAt=Number(d.updatedAt)||0;
     const localAt=localUpdatedAt();
     // 本地比云端新（且差距超过 3 秒）→ 说明本机有未上传的改动，改为上传
-    if(localAt&&cloudAt&&localAt-cloudAt>3000){
+    // force=true 时跳过该判断，无条件用云端覆盖本机
+    if(!force&&localAt&&cloudAt&&localAt-cloudAt>3000){
       _syncing=false;
       setSyncStatus('本地较新，正在上传…');
       return await syncPush(silent);
@@ -796,6 +798,17 @@ async function syncPull(silent){
     return false;
   }finally{
     _syncing=false;
+  }
+}
+// 强制用云端覆盖本机（忽略时间戳比较）
+async function forcePullFromCloud(){
+  if(!isAdmin()){ toast('仅管理员可操作'); return; }
+  if(!ghToken()){ toast('请先填写 GitHub Token'); return; }
+  if(!confirm('将用云端数据覆盖本机全部数据（含交易、配比、抽成规则），本机未上传的改动会丢失。确认？')) return;
+  const ok=await syncPull(false,true);
+  if(ok){
+    toast('已用云端数据覆盖本机');
+    renderAll();
   }
 }
 function saveToken(){
