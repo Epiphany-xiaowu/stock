@@ -761,7 +761,28 @@ function pubTarget(){
   return null;
 }
 function hasPubTarget(){ return !!pubTarget(); }
+let _snapAvailable=false;
+function applySnapshot(d){
+  REMOTE=d;
+  _snapAvailable=true;
+  // 管理员本机保留自己的账号与设置，避免被旧快照覆盖
+  if(!isAdmin()){
+    if(d.accounts&&d.accounts.WCL&&d.accounts.DHY) saveAccounts(d.accounts);
+    if(d.settings) STATE.settings=Object.assign({},STATE.settings,d.settings);
+  }
+  setSyncStatus('只读快照 '+(d.updatedAt?new Date(d.updatedAt).toLocaleString('zh-CN'):''));
+}
 async function loadPublicSnapshot(){
+  // 1) 同源代理（Cloudflare Pages Function /api/snapshot）
+  //    浏览器只请求自己的域名，DevTools 里看不到 Gist 地址和 GitHub 用户名
+  try{
+    const r=await fetch('./api/snapshot?_='+Date.now(),{cache:'no-store'});
+    if(r.ok){
+      const d=await r.json();
+      if(d&&d.summary){ applySnapshot(d); return true; }
+    }
+  }catch(e){}
+  // 2) 回退：显式 Gist 地址
   const p=pubTarget();
   if(!p) return false;
   try{
@@ -769,13 +790,7 @@ async function loadPublicSnapshot(){
     const r=await fetch(url);
     if(!r.ok) throw new Error('快照读取失败 '+r.status);
     const d=await r.json();
-    REMOTE=d;
-    // 管理员本机保留自己的账号与设置，避免被旧快照覆盖
-    if(!isAdmin()){
-      if(d.accounts&&d.accounts.WCL&&d.accounts.DHY) saveAccounts(d.accounts);
-      if(d.settings) STATE.settings=Object.assign({},STATE.settings,d.settings);
-    }
-    setSyncStatus('只读快照 '+(d.updatedAt?new Date(d.updatedAt).toLocaleString('zh-CN'):''));
+    applySnapshot(d);
     return true;
   }catch(e){
     setSyncStatus('快照读取失败：'+e.message);
@@ -1248,7 +1263,7 @@ async function doLogin(){
 let _snapTimer=null;
 function startSnapshotTimer(){
   clearInterval(_snapTimer);
-  if(!hasPubTarget()) return;
+  if(!_snapAvailable && !hasPubTarget()) return;
   _snapTimer=setInterval(async()=>{
     if(document.hidden) return;
     await loadPublicSnapshot();
@@ -1675,7 +1690,7 @@ async function init(){
   loadAccounts();
   // 先读 ledger.json（仓库内配置），再按需拉云端脱敏快照（含账号，供登录校验）
   await loadLedgerCfg();
-  if(hasPubTarget()) await loadPublicSnapshot();
+  await loadPublicSnapshot();
   if(!isLoggedIn()){
     document.getElementById('login').classList.remove('hidden');
     document.querySelector('header').classList.add('hidden');

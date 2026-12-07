@@ -191,6 +191,51 @@ DHY 的页面只加载公开快照，**股票名和代码根本不下发**，不
 - 盈亏按最新价计算，盘中会跳动；收盘后看更稳定。
 - 示例数据仅用于体验分摊逻辑，正式使用前请「清空全部数据」再录入真实交易。
 
+## 九、隐藏 GitHub 账号（域名与网络两层）
+
+### 1. 两层泄露点
+
+| 层 | 泄露内容 | 例子 |
+|---|---|---|
+| 地址栏 | GitHub 用户名 + 仓库名 | `https://epiphany-xiaowu.github.io/stock/fund-ledger/` |
+| 网络请求 | 公开 Gist 地址里的用户名 | `gist.githubusercontent.com/<用户名>/<id>/raw/...` |
+
+### 2. 地址栏：必须换托管
+
+`*.github.io` 的子域名固定等于用户名，无法隐藏。可选：
+
+| 方案 | 地址 | 说明 |
+|---|---|---|
+| **Cloudflare Pages** | `wcl-dhy.pages.dev` | 免费、自动部署、支持 Functions |
+| Netlify | `wcl-dhy.netlify.app` | 免费、可拖拽部署 |
+| 自有域名 | `wcldhy.top` | 需购买域名 + DNS |
+
+### 3. 网络请求：已内置服务端代理
+
+仓库里已带 `functions/api/snapshot.js`（Cloudflare Pages Function）：
+
+```
+DHY 浏览器  →  /api/snapshot（自己的域名）  →  Cloudflare 服务端  →  Gist
+```
+
+浏览器和开发者工具里只出现自己的域名，**看不到 Gist 地址和 GitHub 用户名**。
+
+### 4. 部署到 Cloudflare Pages（一次配置）
+
+1. 注册 <https://dash.cloudflare.com>（邮箱即可，免费）
+2. Workers & Pages → Create → Pages → Connect to Git → 授权 `Epiphany-xiaowu/stock`
+3. 构建设置：
+   - Framework preset：`None`
+   - Build command：留空
+   - Build output directory：`fund-ledger`
+4. 部署后在 Settings → Environment variables 添加：
+   - `SNAPSHOT_OWNER` = 你的 GitHub 用户名
+   - `SNAPSHOT_GIST_ID` = 公开 Gist 的 ID
+5. 重新部署，访问 `https://<项目名>.pages.dev/api/snapshot` 应返回 JSON
+6. 把 `https://<项目名>.pages.dev/` 发给 DHY
+
+> 页面会自动优先请求 `/api/snapshot`；取不到时回退到 Gist 直连（GitHub Pages 场景）。
+
 ---
 
 不构成投资建议。
