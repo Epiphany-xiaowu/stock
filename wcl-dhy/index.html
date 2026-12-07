@@ -1319,7 +1319,10 @@ function renderHeader(){
   const showTip=!dhy && !preview && !isAdmin();
   tip.classList.toggle('hidden',!showTip);
   if(showTip){
-    tip.textContent='当前为只读视图：仅显示汇总数据，不显示股票名与单笔明细。';
+    const hasSource=hasPubTarget()||_snapAvailable;
+    tip.textContent=hasSource
+      ? '当前为只读视图：仅显示汇总数据，不显示股票名与单笔明细。'
+      : '当前链接未配置数据源，看不到任何数据。请向 WCL 索取专属链接（带 ?pub= 参数），或让 WCL 在仓库里提交 ledger.json。';
   }
   // 管理员且不在预览时，显示「切换到 DHY 视角」入口
   document.getElementById('view-switch').classList.toggle('hidden',masked);
