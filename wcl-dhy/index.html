@@ -1444,7 +1444,11 @@ async function doLogin(){
     scheduleRefresh();
     startAutoSync();
   }else{
-    // 只读账号：定时刷新云端快照
+    // 只读账号：若加载时没拿到快照（网络抖动等），登录后立即重试一次
+    if(!_snapAvailable && hasPubTarget()){
+      await loadPublicSnapshot();
+      renderAll();
+    }
     startSnapshotTimer();
   }
   toast('已登录：'+u);
