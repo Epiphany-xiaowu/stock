@@ -351,6 +351,7 @@
       <button class="btn" onclick="syncPush(false)">上传到云端（含脱敏快照）</button>
       <button class="btn gray" onclick="syncPull(false)">从云端拉取</button>
       <button class="btn gray" onclick="showDhyLink()">生成 DHY 链接</button>
+      <button class="btn gray" onclick="rebuildPublicGist()">重建公开快照（换新链接）</button>
       <button class="btn gray" onclick="exportLedgerCfg()">下载 ledger.json（让链接更干净）</button>
       <div class="note" id="sync-note">
         云端分两个 Gist：<b>私有</b>存全量数据（只有你能读），<b>公开</b>存脱敏快照（DHY 只读汇总）。<br>
@@ -854,6 +855,30 @@ function clearToken(){
   const cfg=loadSync(); delete cfg.token; saveSync(cfg);
   setSyncStatus('未配置');
   toast('Token 已清除');
+}
+// 删除旧公开 Gist 并新建一个，彻底作废旧链接
+async function rebuildPublicGist(){
+  if(!isAdmin()){ toast('仅管理员可操作'); return; }
+  if(!ghToken()){ toast('请先填写 GitHub Token'); return; }
+  if(!confirm('将删除旧的公开快照并生成新链接，旧链接立即失效。确认？')) return;
+  const cfg=loadSync();
+  try{
+    if(cfg.publicGistId){
+      await fetch('https://api.github.com/gists/'+cfg.publicGistId,{method:'DELETE',headers:ghHeaders()});
+    }
+    delete cfg.publicGistId;
+    delete cfg.pubOwner;
+    saveSync(cfg);
+    const pub=buildPublicPayload();
+    const pg=await ghEnsureGist('fund_ledger_public',PUBLIC_FILE,pub);
+    cfg.publicGistId=pg.id;
+    cfg.pubOwner=(pg.owner&&pg.owner.login)||'';
+    saveSync(cfg);
+    toast('已重建公开快照，请重新生成 DHY 链接');
+    showDhyLink();
+  }catch(e){
+    toast('重建失败：'+e.message);
+  }
 }
 function showDhyLink(){
   const cfg=loadSync();
