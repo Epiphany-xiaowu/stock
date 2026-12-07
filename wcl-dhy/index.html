@@ -189,8 +189,6 @@
 <header>
   <div class="head-top">
     <h1>WCL × DHY 分账记账本</h1>
-    <span class="tag">本地测试版</span>
-    <span class="tag hidden" id="demo-tag">示例数据</span>
     <button class="lock-btn hidden" id="user-chip" onclick="doLogout()" title="点击退出登录"></button>
   </div>
   <div class="hint">合并操盘 · 按出资配比分摊盈亏 · 盈利时 WCL 从 DHY 盈利中抽成</div>
@@ -365,7 +363,6 @@
       <button class="btn gray" onclick="exportData()">导出备份 JSON</button>
       <button class="btn gray" onclick="document.getElementById('import-file').click()">导入备份</button>
       <input id="import-file" type="file" accept=".json,application/json" class="hidden" onchange="importData(event)">
-      <button class="btn gray" onclick="loadDemo()">载入示例数据（体验分摊）</button>
       <button class="btn gray" onclick="previewDhy()">预览 DHY 只读视图</button>
       <button class="btn danger" onclick="clearAll()">清空全部数据</button>
       <div class="note">
@@ -427,12 +424,6 @@ const DEFAULT_STATE={
   trades:[]
 };
 
-const DEMO_TRADES=[
-  {id:'demo1',code:'sh600519',name:'贵州茅台',cost:1500,qty:100,date:'2026-11-20',status:'hold'},
-  {id:'demo2',code:'sz000001',name:'平安银行',cost:11.2,qty:5000,date:'2026-11-25',status:'hold'},
-  {id:'demo3',code:'sh601318',name:'中国平安',cost:52,qty:1000,date:'2026-10-15',status:'closed',sellPrice:58.5,sellDate:'2026-11-28'}
-];
-
 let STATE=loadState();
 let QUOTES={};
 let LAST_QUOTE_AT=0;
@@ -484,9 +475,9 @@ function loadState(){
   try{
     const raw=localStorage.getItem(KEY);
     if(!raw){
+      // 首次打开：空白数据，不预置任何示例
       const init=JSON.parse(JSON.stringify(DEFAULT_STATE));
-      init.trades=JSON.parse(JSON.stringify(DEMO_TRADES));
-      init.isDemo=true;
+      init.isDemo=false;
       localStorage.setItem(KEY,JSON.stringify(init));
       return init;
     }
@@ -518,10 +509,10 @@ function loadState(){
     delete s.feeRate;
     d.settings=s;
     d.trades=Array.isArray(d.trades)?d.trades:[];
-    // 旧版本留下的空数据（未主动清空过）自动补示例，方便首次体验
-    if(!d.trades.length && d.isDemo!==false){
-      d.trades=JSON.parse(JSON.stringify(DEMO_TRADES));
-      d.isDemo=true;
+    // 清理历史版本自动写入的示例数据（只清 isDemo=true 的，真实数据不受影响）
+    if(d.isDemo===true){
+      d.trades=[];
+      d.isDemo=false;
       localStorage.setItem(KEY,JSON.stringify(d));
     }
     return d;
@@ -1311,7 +1302,6 @@ function renderHeader(){
   }
   // 横幅只在 WCL 自己的预览下出现
   document.getElementById('preview-banner').classList.toggle('hidden',!preview);
-  document.getElementById('demo-tag').classList.toggle('hidden',!STATE.isDemo||dhy);
   const tip=document.getElementById('readonly-tip');
   // 提示条只给只读账号看
   const showTip=!dhy && !preview && !isAdmin();
@@ -1639,12 +1629,6 @@ function importData(e){
   };
   r.readAsText(f);
   e.target.value='';
-}
-function loadDemo(){
-  if(STATE.trades.length && !confirm('将覆盖当前交易记录，确认载入示例数据？')) return;
-  STATE.trades=JSON.parse(JSON.stringify(DEMO_TRADES));
-  STATE.isDemo=true;
-  saveState(); renderAll(); refreshQuotes(false); toast('示例数据已载入');
 }
 function clearAll(){
   if(!confirm('确认清空全部交易记录？')) return;
