@@ -117,7 +117,7 @@ DHY 净盈亏   = DHY 分摊合计 − 总抽成
 
 **方式一（推荐）：**
 ```powershell
-cd D:\JD\tmp\fund-ledger
+cd D:\JD\tmp\wcl-dhy
 python -m http.server 8765
 ```
 浏览器打开 <http://127.0.0.1:8765/>
@@ -197,7 +197,7 @@ DHY 的页面只加载公开快照，**股票名和代码根本不下发**，不
 
 | 层 | 泄露内容 | 例子 |
 |---|---|---|
-| 地址栏 | GitHub 用户名 + 仓库名 | `https://epiphany-xiaowu.github.io/stock/fund-ledger/` |
+| 地址栏 | GitHub 用户名 + 仓库名 | `https://epiphany-xiaowu.github.io/stock/wcl-dhy/` |
 | 网络请求 | 公开 Gist 地址里的用户名 | `gist.githubusercontent.com/<用户名>/<id>/raw/...` |
 
 ### 2. 地址栏：必须换托管
@@ -227,7 +227,7 @@ DHY 浏览器  →  /api/snapshot（自己的域名）  →  Cloudflare 服务�
 3. 构建设置：
    - Framework preset：`None`
    - Build command：留空
-   - Build output directory：`fund-ledger`
+- Build output directory：`wcl-dhy`
 4. 部署后在 Settings → Environment variables 添加：
    - `SNAPSHOT_OWNER` = 你的 GitHub 用户名
    - `SNAPSHOT_GIST_ID` = 公开 Gist 的 ID
