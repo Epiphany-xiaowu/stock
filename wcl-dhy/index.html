@@ -146,6 +146,9 @@
     background:rgba(224,49,49,.07);color:var(--up);font-size:12px;cursor:pointer;white-space:nowrap}
   .cap-row{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center;
     margin-bottom:8px}
+  .cap-head{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;
+    font-size:10.5px;color:var(--sub);margin-bottom:4px}
+  .cap-head .ch-from{grid-column:1/3}
   .cap-row input{padding:9px}
   .cap-row .cr-from{grid-column:1/3}
   .cap-row .cr-del{padding:9px 11px;border-radius:9px;border:1px solid rgba(224,49,49,.22);
@@ -270,8 +273,14 @@
   <section id="view-admin" class="hidden">
     <div class="card">
       <div class="sec-h">资金配比规则 <span class="hint">按买入日生效</span></div>
+      <div class="cap-head">
+        <span class="ch-from">生效起始日</span><span></span><span>WCL 本金</span><span>DHY 本金</span>
+      </div>
       <div id="cap-rules"></div>
-      <button class="btn gray" onclick="addCapRule()">+ 添加配比区间</button>
+      <button class="btn gray" onclick="addCapRule()">+ 添加配比变更</button>
+      <div class="hint" style="margin-top:6px">
+        只填「生效起始日」：从这天起新买入的票按新本金比例分摊，到下一条规则前一天为止；最后一条一直有效。
+      </div>
 
       <div class="sec-h" style="margin-top:14px">抽成规则
         <span class="hint">按买入日生效；区间内盈利才抽</span></div>
@@ -855,12 +864,15 @@ function sortedCapitalRules(){
 }
 function bucketIndexFor(dateStr,rules){
   const d=String(dateStr);
+  let idx=-1;
   for(let i=0;i<rules.length;i++){
     const r=rules[i];
     const okFrom=d>=String(r.from);
     const okTo=!r.to||d<=String(r.to);
-    if(okFrom&&okTo) return i;
+    // 取「最后一个匹配」的规则：配比规则只有开始日，必须用最近生效的那条
+    if(okFrom&&okTo) idx=i;
   }
+  if(idx>=0) return idx;
   // 不落在任何区间：早于第一条用第一条，晚于最后一条用最后一条
   if(rules.length&&d<String(rules[0].from)) return 0;
   return rules.length-1;
