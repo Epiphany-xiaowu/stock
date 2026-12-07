@@ -1507,14 +1507,11 @@ function renderHeader(){
   // 横幅只在 WCL 自己的预览下出现
   document.getElementById('preview-banner').classList.toggle('hidden',!preview);
   const tip=document.getElementById('readonly-tip');
-  // 提示条只给只读账号看
-  const showTip=!dhy && !preview && !isAdmin();
+  // 提示条只给 WCL 自己的预览看；DHY 正式链接不显示任何提示
+  const showTip=preview;
   tip.classList.toggle('hidden',!showTip);
   if(showTip){
-    const hasSource=hasPubTarget()||_snapAvailable;
-    tip.textContent=hasSource
-      ? '当前为只读视图：仅显示汇总数据，不显示股票名与单笔明细。'
-      : '当前链接未配置数据源，看不到任何数据。请向 WCL 索取专属链接（带 ?pub= 参数），或让 WCL 在仓库里提交 ledger.json。';
+    tip.textContent='你正在以 DHY 视角预览：仅显示汇总数据，不显示股票名与单笔明细。';
   }
   // 管理员且不在预览时，显示「切换到 DHY 视角」入口
   document.getElementById('view-switch').classList.toggle('hidden',masked);
