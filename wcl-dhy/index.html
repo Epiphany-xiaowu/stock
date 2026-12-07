@@ -847,6 +847,7 @@ async function syncInit(){
       const ok=await syncPull(false);
       if(ok){
         await purgePublicLeak();
+        startAutoSync();
         toast('已从云端恢复数据');
         return true;
       }
@@ -854,7 +855,7 @@ async function syncInit(){
     }
     // 云端没有 → 上传本机
     const pushed=await syncPush(false);
-    if(pushed) toast('已创建云端数据');
+    if(pushed){ startAutoSync(); toast('已创建云端数据'); }
     return pushed;
   }catch(e){
     _syncing=false;
@@ -1441,6 +1442,7 @@ async function doLogin(){
     if(ghToken()) await syncPull(true);
     refreshQuotes(false);
     scheduleRefresh();
+    startAutoSync();
   }else{
     // 只读账号：定时刷新云端快照
     startSnapshotTimer();
@@ -1468,6 +1470,8 @@ function doLogout(){
   document.querySelector('header').classList.add('hidden');
   document.querySelector('main').classList.add('hidden');
   clearTimeout(_refreshTimer);
+  clearInterval(_autoSyncTimer);
+  clearInterval(_snapTimer);
   renderHeader();
 }
 
@@ -1868,6 +1872,30 @@ function scheduleRefresh(){
     scheduleRefresh();
   },ms);
 }
+// 自动同步：切回页面 / 定时，从云端拉取最新（本机更新时自动改为上传）
+let _autoSyncTimer=null;
+let _lastAutoSync=0;
+async function autoSync(silent){
+  if(!isAdmin()||!ghToken()) return;
+  if(document.hidden) return;
+  if(_syncing) return;
+  if(Date.now()-_lastAutoSync<5000) return;   // 防抖
+  // 管理页可能正在编辑，不自动同步，避免冲掉未保存的修改
+  if(!document.getElementById('view-admin').classList.contains('hidden')) return;
+  _lastAutoSync=Date.now();
+  await syncPull(silent!==false);
+}
+function startAutoSync(){
+  clearInterval(_autoSyncTimer);
+  if(!isAdmin()||!ghToken()) return;
+  // 每 3 分钟静默同步一次
+  _autoSyncTimer=setInterval(()=>{ autoSync(true); },180000);
+  // 切回页面 / 窗口重新获得焦点时立即同步
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden) autoSync(true);
+  });
+  window.addEventListener('focus',()=>{ autoSync(true); });
+}
 async function init(){
   document.getElementById('f-date').value=todayStr();
   loadAccounts();
@@ -1890,6 +1918,7 @@ async function init(){
     purgePublicLeak();
     refreshQuotes(false);
     scheduleRefresh();
+    startAutoSync();
   }else{
     startSnapshotTimer();
   }
